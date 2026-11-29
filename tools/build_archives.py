@@ -38,6 +38,7 @@ SEARCH_TIPS = f"""\
   "день рождения"    точная фраза (в кавычках)
   работ              найдёт «работа», «работы», «заработал»
 Большие и маленькие буквы не важны, «е» и «ё» — одна буква.
+Язык страницы переключается кнопками RU / EN справа вверху.
 
 Всё работает только на вашем компьютере, переписка никуда не отправляется.
 Подробная инструкция и новые версии: {REPO_URL}"""
@@ -95,6 +96,78 @@ README_LINUX = f"""\
 {SEARCH_TIPS}
 """
 
+EXPORT_STEPS_EN = """\
+HOW TO EXPORT A CHAT
+  1) Open Telegram Desktop and the chat you need.
+  2) Click ⋮ (three dots, top right) → "Export chat history".
+  3) Either format works: HTML or JSON. Photos and videos aren't needed for search.
+  4) Put the resulting ChatExport_… folder into this folder, next to tgsearch.py.
+     You can add several exports: the search covers all of them."""
+
+SEARCH_TIPS_EN = f"""\
+HOW TO SEARCH
+  holiday beach      messages that contain both words
+  "happy birthday"   the exact phrase (in quotes)
+  work               also finds "worked" and "homework"
+Case doesn't matter.
+Switch the page language with the RU / EN buttons in the top right corner.
+
+Everything runs on your computer only; your chats are never sent anywhere.
+Full instructions and new versions: {REPO_URL}"""
+
+README_WINDOWS_EN = f"""\
+TELEGRAM CHAT SEARCH — for Windows
+
+FIRST
+  • Unpack the archive: right-click it → "Extract All".
+    The program won't run from inside the archive.
+  • Install Python 3 from https://www.python.org/downloads/
+    During installation, be sure to tick "Add python.exe to PATH".
+
+{EXPORT_STEPS_EN}
+
+START
+  Double-click start-windows.bat.
+  A black window opens (keep it open while you search), and the search page opens in your browser.
+  When you're done, close the black window.
+
+  If Windows says "Windows protected your PC",
+  click "More info" → "Run anyway".
+
+{SEARCH_TIPS_EN}
+"""
+
+README_MACOS_EN = f"""\
+TELEGRAM CHAT SEARCH — for macOS
+
+{EXPORT_STEPS_EN}
+
+START
+  Double-click start-macos.command.
+  A Terminal window opens (keep it open while you search), and the search page opens in your browser.
+  When you're done, close the Terminal window.
+
+  If macOS says it can't verify the developer:
+  System Settings → Privacy & Security → "Open Anyway" at the bottom.
+  If it offers to install "command line developer tools", agree: that's Python.
+
+{SEARCH_TIPS_EN}
+"""
+
+README_LINUX_EN = f"""\
+TELEGRAM CHAT SEARCH — for Linux
+
+Requires Python 3.8+ (usually already installed).
+
+{EXPORT_STEPS_EN}
+
+START
+  ./start-linux.sh                      search window in the browser
+  python3 tgsearch.py --help --lang en  command-line search
+
+{SEARCH_TIPS_EN}
+"""
+
 
 def read(name: str) -> bytes:
     return (ROOT / name).read_bytes()
@@ -113,19 +186,22 @@ def text(s: str, windows: bool = False) -> bytes:
 # (имя в архиве, содержимое, исполняемый ли файл)
 BUNDLES = {
     "windows": [
-        ("README.txt", text(README_WINDOWS, windows=True), False),
+        ("README_RU.txt", text(README_WINDOWS, windows=True), False),
+        ("README_EN.txt", text(README_WINDOWS_EN, windows=True), False),
         ("start-windows.bat", crlf(read("start-windows.bat")), False),
         ("tgsearch.py", read("tgsearch.py"), False),
         ("LICENSE.txt", crlf(read("LICENSE")), False),
     ],
     "macos": [
-        ("README.txt", text(README_MACOS), False),
+        ("README_RU.txt", text(README_MACOS), False),
+        ("README_EN.txt", text(README_MACOS_EN), False),
         ("start-macos.command", read("start-macos.command"), True),
         ("tgsearch.py", read("tgsearch.py"), True),
         ("LICENSE.txt", read("LICENSE"), False),
     ],
     "linux": [
-        ("README.txt", text(README_LINUX), False),
+        ("README_RU.txt", text(README_LINUX), False),
+        ("README_EN.txt", text(README_LINUX_EN), False),
         ("start-linux.sh", read("start-linux.sh"), True),
         ("tgsearch.py", read("tgsearch.py"), True),
         ("LICENSE.txt", read("LICENSE"), False),

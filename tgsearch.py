@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """
 tgsearch — поиск слов в экспортированной переписке Telegram.
+tgsearch — search for words in chats exported from Telegram Desktop.
 
 Понимает оба формата экспорта Telegram Desktop:
   • HTML — папка с messages.html, messages2.html, …
   • JSON — файл result.json («машиночитаемый» формат)
 Работает и с экспортом одного чата, и с полным экспортом аккаунта.
 Нужен только Python 3.8+, никаких дополнительных библиотек.
-Работает на macOS, Windows и Linux.
+Работает на macOS, Windows и Linux. Интерфейс на русском и английском.
 
 Запуск:  python3 tgsearch.py --help      (на Windows: py tgsearch.py --help)
+Run:     python3 tgsearch.py --lang en --help
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import os
 import re
 import shlex
 import sys
+import threading
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -29,7 +32,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.1"
+__version__ = "1.2"
 
 IS_WINDOWS = os.name == "nt"
 PYTHON_CMD = "py" if IS_WINDOWS else "python3"
@@ -51,11 +54,93 @@ def _enable_windows_colors() -> bool:
         return False
 
 
-class ExportError(Exception):
+# ───────────────────────────── Язык интерфейса ─────────────────────────────
+
+LANGS = ("ru", "en")
+_default_lang = "ru"
+_local = threading.local()      # окно поиска: у каждого запроса из браузера свой язык
+
+
+def set_lang(code: str) -> None:
+    global _default_lang
+    _default_lang = code
+
+
+def get_lang() -> str:
+    return getattr(_local, "lang", None) or _default_lang
+
+
+def T(ru: str, en: str) -> str:
+    """Текст на текущем языке интерфейса."""
+    return en if get_lang() == "en" else ru
+
+
+def _lang_code(s: str) -> str:
+    return (s or "").strip().lower()[:2]
+
+
+def system_lang() -> str:
+    """Язык системы: русский или (для всех остальных) английский."""
+    for var in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"):
+        m = re.match(r"([a-z]{2,3})(?:[_.@:-]|$)", os.environ.get(var, "").lower())
+        if m and m.group(1) != "utf":
+            return "ru" if m.group(1) == "ru" else "en"
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            primary = ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF
+            return "ru" if primary == 0x19 else "en"          # 0x19 — LANG_RUSSIAN
+        except Exception:
+            pass
+    if sys.platform == "darwin":
+        try:
+            import subprocess
+            out = subprocess.run(["defaults", "read", "-g", "AppleLanguages"],
+                                 capture_output=True, text=True, timeout=3).stdout
+            m = re.search(r"[A-Za-z]{2}", out)
+            if m:
+                return "ru" if m.group(0).lower() == "ru" else "en"
+        except Exception:
+            pass
+    return "en"
+
+
+def choose_lang(argv: Sequence[str]) -> bool:
+    """--lang, потом переменная TGSEARCH_LANG, потом язык системы. True — язык задан явно."""
+    for i, a in enumerate(argv):
+        if a == "--lang" and i + 1 < len(argv):
+            value = argv[i + 1]
+        elif a.startswith("--lang="):
+            value = a[len("--lang="):]
+        else:
+            continue
+        if _lang_code(value) in LANGS:
+            set_lang(_lang_code(value))
+            return True
+    env = _lang_code(os.environ.get("TGSEARCH_LANG", ""))
+    if env in LANGS:
+        set_lang(env)
+        return True
+    set_lang(system_lang())
+    return False
+
+
+class LocalizedError(Exception):
+    """Ошибка с текстом на двух языках: str() даёт текст на текущем языке."""
+
+    def __init__(self, ru: str, en: str):
+        super().__init__(ru, en)
+        self.ru, self.en = ru, en
+
+    def __str__(self) -> str:
+        return T(self.ru, self.en)
+
+
+class ExportError(LocalizedError):
     """Не удалось найти или прочитать экспорт."""
 
 
-class QueryError(Exception):
+class QueryError(LocalizedError):
     """Ошибка в поисковом запросе."""
 
 
@@ -70,9 +155,10 @@ class Message:
     date: Optional[datetime]
     sender: str
     text: str
-    media: str = ""                # «фото», «голосовое сообщение», …
+    media: str = ""                # ключ из MEDIA_NAMES, у стикера ещё и эмодзи: «sticker 😀»
     forwarded_from: str = ""
     source: Optional[Path] = None  # html-файл с этим сообщением (для ссылок)
+    deleted: bool = False          # отправитель — удалённый аккаунт
 
     @property
     def link(self) -> str:
@@ -83,11 +169,49 @@ class Message:
 
 @dataclass(eq=False)
 class Chat:
-    name: str
+    name: str                      # пусто, если в экспорте у чата нет названия
     messages: List[Message] = field(default_factory=list)
+    special: str = ""              # для чата без названия: "saved" (Избранное) или его id
+
+    @property
+    def title(self) -> str:
+        if self.name:
+            return self.name
+        if self.special == "saved":
+            return T("Избранное", "Saved Messages")
+        return f"{T('Чат', 'Chat')} {self.special or '?'}"
 
     def add(self, **kw) -> None:
         self.messages.append(Message(chat=self, idx=len(self.messages), **kw))
+
+
+MEDIA_NAMES = {
+    "photo": ("фото", "photo"),
+    "video": ("видео", "video"),
+    "video_message": ("видеосообщение", "video message"),
+    "voice": ("голосовое сообщение", "voice message"),
+    "audio": ("аудио", "audio"),
+    "gif": ("GIF", "GIF"),
+    "sticker": ("стикер", "sticker"),
+    "file": ("файл", "file"),
+    "contact": ("контакт", "contact"),
+    "location": ("геопозиция", "location"),
+    "poll": ("опрос", "poll"),
+    "game": ("игра", "game"),
+    "invoice": ("счёт", "invoice"),
+    "call": ("звонок", "call"),
+    "media": ("медиа", "media"),
+}
+
+
+def media_label(media: str) -> str:
+    key, sep, rest = media.partition(" ")
+    names = MEDIA_NAMES.get(key)
+    return (T(*names) if names else key) + sep + rest
+
+
+def sender_label(m: Message) -> str:
+    return m.sender or (T("Удалённый аккаунт", "Deleted Account") if m.deleted else "—")
 
 
 def _squash(s: str) -> str:
@@ -104,11 +228,11 @@ def _int(s) -> Optional[int]:
 # ─────────────────────────── Формат JSON ───────────────────────────
 
 JSON_MEDIA = {
-    "voice_message": "голосовое сообщение",
-    "video_message": "видеосообщение",
-    "video_file": "видео",
-    "animation": "GIF",
-    "audio_file": "аудио",
+    "voice_message": "voice",
+    "video_message": "video_message",
+    "video_file": "video",
+    "animation": "gif",
+    "audio_file": "audio",
 }
 
 
@@ -142,21 +266,21 @@ def _json_date(m: dict) -> Optional[datetime]:
 
 def _json_media(m: dict) -> str:
     if "photo" in m:
-        return "фото"
+        return "photo"
     kind = m.get("media_type")
     if kind == "sticker":
         emoji = m.get("sticker_emoji")
-        return f"стикер {emoji}" if emoji else "стикер"
+        return f"sticker {emoji}" if emoji else "sticker"
     if kind:
-        return JSON_MEDIA.get(kind, "медиа")
+        return JSON_MEDIA.get(kind, "media")
     if "file" in m:
-        return "файл"
+        return "file"
     if "poll" in m:
-        return "опрос"
+        return "poll"
     if "contact_information" in m:
-        return "контакт"
+        return "contact"
     if "location_information" in m:
-        return "геопозиция"
+        return "location"
     return ""
 
 
@@ -164,7 +288,8 @@ def load_json(path: Path) -> List[Chat]:
     with path.open(encoding="utf-8") as fh:
         data = json.load(fh)
     if not isinstance(data, dict):
-        raise ExportError(f"{path.name}: это не похоже на экспорт Telegram")
+        raise ExportError(f"{path.name}: это не похоже на экспорт Telegram",
+                          f"{path.name}: this doesn't look like a Telegram export")
 
     raw_chats = []
     if isinstance(data.get("messages"), list):          # экспорт одного чата
@@ -178,10 +303,10 @@ def load_json(path: Path) -> List[Chat]:
     for raw in raw_chats:
         if not isinstance(raw, dict):
             continue
-        name = raw.get("name") or (
-            "Избранное" if raw.get("type") == "saved_messages" else f"Чат {raw.get('id', '?')}"
-        )
-        chat = Chat(str(name))
+        name = str(raw.get("name") or "")
+        special = "" if name else (
+            "saved" if raw.get("type") == "saved_messages" else str(raw.get("id", "?")))
+        chat = Chat(name, special=special)
         for m in raw.get("messages", []):
             if not isinstance(m, dict) or m.get("type") != "message":
                 continue
@@ -195,7 +320,8 @@ def load_json(path: Path) -> List[Chat]:
             chat.add(
                 msg_id=_int(m.get("id")),
                 date=_json_date(m),
-                sender=str(m.get("from") or ("Удалённый аккаунт" if m.get("from_id") else "")),
+                sender=str(m.get("from") or ""),
+                deleted=not m.get("from") and bool(m.get("from_id")),
                 text=text,
                 media=_json_media(m),
                 forwarded_from=str(m.get("forwarded_from") or ""),
@@ -207,19 +333,19 @@ def load_json(path: Path) -> List[Chat]:
 # ─────────────────────────── Формат HTML ───────────────────────────
 
 HTML_MEDIA = {
-    "photo_wrap": "фото", "media_photo": "фото",
-    "video_file_wrap": "видео", "media_video": "видео",
-    "animated_wrap": "GIF",
-    "sticker_wrap": "стикер",
-    "media_voice_message": "голосовое сообщение",
-    "media_audio_file": "аудио",
-    "media_file": "файл",
-    "media_contact": "контакт",
-    "media_location": "геопозиция", "media_live_location": "геопозиция",
-    "media_poll": "опрос",
-    "media_game": "игра",
-    "media_invoice": "счёт",
-    "media_call": "звонок",
+    "photo_wrap": "photo", "media_photo": "photo",
+    "video_file_wrap": "video", "media_video": "video",
+    "animated_wrap": "gif",
+    "sticker_wrap": "sticker",
+    "media_voice_message": "voice",
+    "media_audio_file": "audio",
+    "media_file": "file",
+    "media_contact": "contact",
+    "media_location": "location", "media_live_location": "location",
+    "media_poll": "poll",
+    "media_game": "game",
+    "media_invoice": "invoice",
+    "media_call": "call",
 }
 VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input",
              "link", "meta", "param", "source", "track", "wbr"}
@@ -390,9 +516,11 @@ def load_export(path: Path) -> Tuple[List[Chat], str]:
             return load_json(path), "JSON"
         if _HTML_NAME.match(path.name):
             return [load_html_dir(path.parent)], "HTML"
-        raise ExportError(f"Не знаю, как читать «{path.name}». Нужен result.json или messages.html.")
+        raise ExportError(f"Не знаю, как читать «{path.name}». Нужен result.json или messages.html.",
+                          f"Don't know how to read “{path.name}”. "
+                          f"It should be result.json or messages.html.")
     if not path.is_dir():
-        raise ExportError(f"Не найдено: {path}")
+        raise ExportError(f"Не найдено: {path}", f"Not found: {path}")
 
     if (path / "result.json").is_file():
         return load_json(path / "result.json"), "JSON"
@@ -400,11 +528,13 @@ def load_export(path: Path) -> Tuple[List[Chat], str]:
     html_dirs = sorted({p.parent for p in path.rglob("messages*.html") if _HTML_NAME.match(p.name)})
     jsons = sorted(path.rglob("result.json"))
     if not html_dirs and not jsons:
-        raise ExportError(f"В папке {path} нет ни result.json, ни messages.html.")
+        raise ExportError(f"В папке {path} нет ни result.json, ни messages.html.",
+                          f"There is no result.json or messages.html in {path}.")
     chats: List[Chat] = [load_html_dir(d) for d in html_dirs]
     for j in jsons:
         chats.extend(load_json(j))
-    fmt = "HTML и JSON" if html_dirs and jsons else ("HTML" if html_dirs else "JSON")
+    fmt = (T("HTML и JSON", "HTML and JSON") if html_dirs and jsons
+           else ("HTML" if html_dirs else "JSON"))
     return chats, fmt
 
 
@@ -420,7 +550,7 @@ def find_default_export() -> Tuple[Optional[Path], str]:
     """Сначала смотрит в папку, где лежит сама утилита, потом в «Загрузки»."""
     here = Path(__file__).resolve().parent
     if _has_export(here):
-        return here, " (папка с утилитой)"
+        return here, T(" (папка с программой)", " (the program's folder)")
     candidates = []
     for base in (Path.home() / "Downloads" / "Telegram Desktop", Path.home() / "Downloads"):
         try:
@@ -432,7 +562,8 @@ def find_default_export() -> Tuple[Optional[Path], str]:
     if not candidates:
         return None, ""
     best = max(candidates, key=lambda p: p.stat().st_mtime)
-    return best, (f" (самый свежий из {len(candidates)})" if len(candidates) > 1 else "")
+    n = len(candidates)
+    return best, (T(f" (самый свежий из {n})", f" (the newest of {n})") if n > 1 else "")
 
 
 # ───────────────────────────── Поиск ─────────────────────────────
@@ -476,7 +607,8 @@ class Matcher:
             try:
                 return re.compile(pat, flags)
             except re.error as e:
-                raise QueryError(f"неверное регулярное выражение «{t}»: {e}")
+                raise QueryError(f"неверное регулярное выражение «{t}»: {e}",
+                                 f"invalid regular expression “{t}”: {e}")
 
         self.terms = [compile_term(t) for t in terms]
         self.exclude = [compile_term(t) for t in exclude]
@@ -511,7 +643,8 @@ def parse_day(s: str) -> date:
             return datetime.strptime(s.strip(), fmt).date()
         except ValueError:
             pass
-    raise QueryError(f"не понимаю дату «{s}». Пишите так: 2024-01-31 или 31.01.2024")
+    raise QueryError(f"не понимаю дату «{s}». Пишите так: 2024-01-31 или 31.01.2024",
+                     f"can't read the date “{s}”. Write it like 2024-01-31 or 31.01.2024")
 
 
 def search(chats: Sequence[Chat], matcher: Matcher, ns) -> List[Message]:
@@ -521,10 +654,10 @@ def search(chats: Sequence[Chat], matcher: Matcher, ns) -> List[Message]:
     chat_q = _norm(ns.chat) if ns.chat else None
     hits = []
     for chat in chats:
-        if chat_q and chat_q not in _norm(chat.name):
+        if chat_q and chat_q not in _norm(chat.title):
             continue
         for m in chat.messages:
-            if sender and sender not in _norm(m.sender):
+            if sender and sender not in _norm(sender_label(m)):
                 continue
             if since or until:
                 if m.date is None:
@@ -579,11 +712,34 @@ def plural(n: int, one: str, few: str, many: str) -> str:
 
 
 def fmt_n(n: int) -> str:
-    return f"{n:,}".replace(",", " ")
+    s = f"{n:,}"
+    return s if get_lang() == "en" else s.replace(",", " ")
+
+
+def count(n: int, ru: Tuple[str, str, str], en: Tuple[str, str]) -> str:
+    """«5 сообщений» / «5 messages»."""
+    word = (en[0] if n == 1 else en[1]) if get_lang() == "en" else plural(n, *ru)
+    return f"{fmt_n(n)} {word}"
+
+
+MESSAGES = (("сообщение", "сообщения", "сообщений"), ("message", "messages"))
+MONTHS_EN = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
 
 def _fmt_dt(d: Optional[datetime]) -> str:
-    return d.strftime("%d.%m.%Y %H:%M") if d else "дата неизвестна"
+    if d is None:
+        return T("дата неизвестна", "unknown date")
+    if get_lang() == "en":
+        return f"{d.day} {MONTHS_EN[d.month - 1]} {d.year}, {d:%H:%M}"
+    return d.strftime("%d.%m.%Y %H:%M")
+
+
+def loaded_line(chats: Sequence[Chat], total: int) -> str:
+    if len(chats) == 1:
+        where = T(f"из чата «{chats[0].title}»", f"from the chat “{chats[0].title}”")
+    else:
+        where = T("из ", "from ") + count(len(chats), ("чата", "чатов", "чатов"), ("chat", "chats"))
+    return f"{T('Загружено', 'Loaded')} {count(total, *MESSAGES)} {where}"
 
 
 class Style:
@@ -620,12 +776,12 @@ def _highlight_html(text: str, spans) -> str:
 
 
 def render_message(m: Message, is_hit: bool, matcher: Matcher, st: Style, marker: bool) -> str:
-    who = m.sender or "—"
+    who = sender_label(m)
     extra = ""
     if m.forwarded_from:
-        extra += f" (переслано от {m.forwarded_from})"
+        extra += T(f" (переслано от {m.forwarded_from})", f" (forwarded from {m.forwarded_from})")
     if m.media:
-        extra += f" [{m.media}]"
+        extra += f" [{media_label(m.media)}]"
     if is_hit:
         head = f"{st.dim}[{_fmt_dt(m.date)}]{st.reset} {st.bold}{who}{st.reset}{st.dim}{extra}{st.reset}"
         text = _highlight(m.text, matcher.spans(m.text), st.mark, st.reset)
@@ -645,7 +801,7 @@ def print_results(blocks: Sequence[Block], matcher: Matcher, st: Style, context:
     for i, (chat, items) in enumerate(blocks):
         if multi_chat and chat is not prev_chat:
             gap = "\n" if i and context <= 0 else ("\n\n" if i else "")
-            out.write(f"{gap}{st.chat}══ {chat.name} ══{st.reset}\n\n")
+            out.write(f"{gap}{st.chat}══ {chat.title} ══{st.reset}\n\n")
             prev_chat = chat
         elif i and context > 0:
             out.write(f"  {st.dim}· · ·{st.reset}\n")
@@ -658,18 +814,18 @@ def print_results(blocks: Sequence[Block], matcher: Matcher, st: Style, context:
 
 
 def summary_line(total: int, n_chats: int, multi: bool, shown: int) -> str:
-    s = f"Найдено: {fmt_n(total)} {plural(total, 'сообщение', 'сообщения', 'сообщений')}"
+    s = T("Найдено: ", "Found ") + count(total, *MESSAGES)
     if multi and total:
-        s += f" в {fmt_n(n_chats)} {plural(n_chats, 'чате', 'чатах', 'чатах')}"
+        s += T(" в ", " in ") + count(n_chats, ("чате", "чатах", "чатах"), ("chat", "chats"))
     if shown < total:
-        s += f" (показаны {fmt_n(shown)})"
+        s += T(f" (показаны {fmt_n(shown)})", f" (showing {fmt_n(shown)})")
     return s
 
 
 def print_stats(hits: Sequence[Message], matcher: Matcher, st: Style, multi: bool, out) -> None:
     if matcher.terms and hits:
         occ = sum(len(matcher.spans(m.text)) for m in hits)
-        out.write(f"Совпадений в тексте: {fmt_n(occ)}\n")
+        out.write(f"{T('Совпадений в тексте', 'Matches in the text')}: {fmt_n(occ)}\n")
 
     def table(title, items, total_kinds=None):
         if not items:
@@ -679,19 +835,20 @@ def print_stats(hits: Sequence[Message], matcher: Matcher, st: Style, multi: boo
         for name, c in items:
             out.write(f"  {fmt_n(c):>{width}}  {name}\n")
         if total_kinds and total_kinds > len(items):
-            out.write(f"  {st.dim}…и ещё {fmt_n(total_kinds - len(items))}{st.reset}\n")
+            more = fmt_n(total_kinds - len(items))
+            out.write(f"  {st.dim}{T(f'…и ещё {more}', f'…and {more} more')}{st.reset}\n")
 
-    senders = Counter(m.sender or "—" for m in hits)
-    table("По отправителям", senders.most_common(20), len(senders))
+    senders = Counter(sender_label(m) for m in hits)
+    table(T("По отправителям", "By sender"), senders.most_common(20), len(senders))
     if multi:
-        chats = Counter(m.chat.name for m in hits)
-        table("По чатам", chats.most_common(20), len(chats))
+        chats = Counter(m.chat.title for m in hits)
+        table(T("По чатам", "By chat"), chats.most_common(20), len(chats))
     years = Counter(m.date.year for m in hits if m.date)
-    table("По годам", sorted(years.items()))
+    table(T("По годам", "By year"), sorted(years.items()))
 
 
 _HTML_HEAD = """<!doctype html>
-<html lang="ru">
+<html lang="{lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -724,22 +881,22 @@ a:hover {{ text-decoration:underline; }}
 def render_html(blocks: Sequence[Block], matcher: Matcher, title: str, summary: str,
                 multi: bool) -> str:
     e = htmllib.escape
-    parts = [_HTML_HEAD.format(title=e(title), summary=e(summary))]
+    parts = [_HTML_HEAD.format(lang=get_lang(), title=e(title), summary=e(summary))]
     prev = None
     for chat, items in blocks:
         if multi and chat is not prev:
-            parts.append(f"<h2>{e(chat.name)}</h2>")
+            parts.append(f"<h2>{e(chat.title)}</h2>")
             prev = chat
         parts.append('<div class="block">')
         for m, hit in items:
             text = _highlight_html(m.text, matcher.spans(m.text) if hit else [])
-            meta = f'<span class="who">{e(m.sender or "—")}</span> · {e(_fmt_dt(m.date))}'
+            meta = f'<span class="who">{e(sender_label(m))}</span> · {e(_fmt_dt(m.date))}'
             if m.forwarded_from:
-                meta += f" · переслано от {e(m.forwarded_from)}"
+                meta += f" · {T('переслано от', 'forwarded from')} {e(m.forwarded_from)}"
             if m.media:
-                meta += f" · {e(m.media)}"
+                meta += f" · {e(media_label(m.media))}"
             if m.link:
-                meta += f' · <a href="{e(m.link)}">открыть в переписке</a>'
+                meta += f' · <a href="{e(m.link)}">{T("открыть в переписке", "open in chat")}</a>'
             cls = "msg" if hit else "msg ctx"
             parts.append(f'<div class="{cls}"><div class="meta">{meta}</div>'
                          f'<div class="text">{text}</div></div>')
@@ -749,17 +906,17 @@ def render_html(blocks: Sequence[Block], matcher: Matcher, title: str, summary: 
 
 
 def describe_query(tokens: Sequence[str], ns) -> str:
-    bits = [" ".join(tokens)] if tokens else ["все сообщения"]
+    bits = [" ".join(tokens)] if tokens else [T("все сообщения", "all messages")]
     if ns.exclude:
-        bits.append("без: " + ", ".join(ns.exclude))
+        bits.append(T("без: ", "without: ") + ", ".join(ns.exclude))
     if ns.sender:
-        bits.append(f"от: {ns.sender}")
+        bits.append(T("от: ", "from: ") + ns.sender)
     if ns.chat:
-        bits.append(f"чат: {ns.chat}")
+        bits.append(T("чат: ", "chat: ") + ns.chat)
     if ns.since:
-        bits.append(f"с {ns.since}")
+        bits.append(T("с ", "since ") + ns.since)
     if ns.until:
-        bits.append(f"по {ns.until}")
+        bits.append(T("по ", "until ") + ns.until)
     return " · ".join(bits)
 
 
@@ -788,37 +945,43 @@ def run_query(chats: Sequence[Chat], tokens: Sequence[str], ns, st: Style, out=N
 
     if ns.save:
         target = Path(ns.save).expanduser()
+        title = f"{T('Поиск', 'Search')}: {describe_query(tokens, ns)}"
         if target.suffix.lower() in (".html", ".htm"):
-            content = render_html(blocks, matcher, f"Поиск: {describe_query(tokens, ns)}",
-                                  summary, multi)
+            content = render_html(blocks, matcher, title, summary, multi)
         else:
             buf = io.StringIO()
-            buf.write(f"Поиск: {describe_query(tokens, ns)}\n{summary}\n\n")
+            buf.write(f"{title}\n{summary}\n\n")
             print_results(blocks, matcher, Style(False), context, multi, buf)
             content = buf.getvalue()
         try:
             target.write_text(content, encoding="utf-8")
-            out.write(f"Сохранено в файл: {target.resolve()}\n")
+            out.write(f"{T('Сохранено в файл', 'Saved to')}: {target.resolve()}\n")
         except OSError as e:
-            out.write(f"Не удалось сохранить {target}: {e}\n")
+            out.write(T(f"Не удалось сохранить {target}: {e}", f"Couldn't save {target}: {e}") + "\n")
     return total
 
 
 # ─────────────────────── Простое окно поиска в браузере ───────────────────────
 
 GUI_PAGE = r"""<!doctype html>
-<html lang="ru">
+<html lang="__LANG__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Поиск по переписке</title>
+<title>tgsearch</title>
 <style>
 :root { color-scheme: light dark; --bg:#f4f5f7; --card:#fff; --ink:#1d1f23; --muted:#6b7280; --line:#d9dce1; --accent:#2b6cb0; --mark:#ffe58a; --err:#c0392b; }
 @media (prefers-color-scheme: dark) { :root { --bg:#16181c; --card:#202329; --ink:#e7e9ee; --muted:#9aa1ad; --line:#363a42; --accent:#7fb2f0; --mark:#6b5900; --err:#ff8a80; } }
 * { box-sizing:border-box; }
 body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
 main { max-width:780px; margin:0 auto; padding:32px 16px 64px; }
-h1 { font-size:24px; margin:0 0 2px; }
+header { display:flex; justify-content:space-between; align-items:center; gap:12px; margin:0 0 2px; }
+h1 { font-size:24px; margin:0; }
+.lang { display:flex; flex-shrink:0; }
+.lang button { font-size:12px; padding:4px 10px; border:1px solid var(--line); border-radius:0; background:transparent; color:var(--muted); }
+.lang button:first-child { border-radius:8px 0 0 8px; }
+.lang button:last-child { border-radius:0 8px 8px 0; border-left:0; }
+.lang button[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:#fff; }
 #status { color:var(--muted); margin:0 0 20px; font-size:14px; }
 .row { display:flex; gap:8px; }
 .row input { flex:1; min-width:0; font:inherit; font-size:17px; padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:inherit; }
@@ -845,25 +1008,30 @@ a:hover { text-decoration:underline; }
 </style>
 </head>
 <body><main>
-<h1>Поиск по переписке</h1>
-<p id="status">Загружаю…</p>
+<header>
+  <h1 data-t="title"></h1>
+  <div class="lang" role="group" aria-label="Language / Язык">
+    <button type="button" data-lang="ru" title="Русский">RU</button><button type="button" data-lang="en" title="English">EN</button>
+  </div>
+</header>
+<p id="status"></p>
 
 <form id="loadbox" hidden>
-  <p>Не нашёл экспорт переписки. Положите папку экспорта Telegram (ChatExport_…) в папку с утилитой и обновите страницу или вставьте сюда путь к ней:</p>
-  <div class="row"><input id="path" placeholder="__PATH_EXAMPLE__"><button>Открыть</button></div>
+  <p data-t="notFound"></p>
+  <div class="row"><input id="path" placeholder="__PATH_EXAMPLE__"><button data-t="open"></button></div>
 </form>
 
 <form id="form" hidden>
-  <div class="row"><input id="q" placeholder="Слова для поиска, например: отпуск море" autocomplete="off"><button>Найти</button></div>
+  <div class="row"><input id="q" data-ph="qph" autocomplete="off"><button data-t="find"></button></div>
   <div class="opts">
-    <label><input type="checkbox" id="any"> любое из слов</label>
-    <label><input type="checkbox" id="word"> только целые слова</label>
-    <label><input type="checkbox" id="new"> сначала новые</label>
-    <label>от кого <input type="text" id="from" size="12"></label>
-    <label id="chatwrap" hidden>чат <select id="chat"><option value="">все</option></select></label>
-    <label>с <input type="date" id="since"></label>
-    <label>по <input type="date" id="until"></label>
-    <label>соседние сообщения <select id="context"><option>0</option><option>1</option><option>2</option><option>3</option><option>5</option></select></label>
+    <label><input type="checkbox" id="any"> <span data-t="any"></span></label>
+    <label><input type="checkbox" id="word"> <span data-t="word"></span></label>
+    <label><input type="checkbox" id="new"> <span data-t="newest"></span></label>
+    <label><span data-t="from"></span> <input type="text" id="from" size="12"></label>
+    <label id="chatwrap" hidden><span data-t="chat"></span> <select id="chat"><option value="" data-t="all"></option></select></label>
+    <label><span data-t="since"></span> <input type="date" id="since"></label>
+    <label><span data-t="until"></span> <input type="date" id="until"></label>
+    <label><span data-t="context"></span> <select id="context"><option>0</option><option>1</option><option>2</option><option>3</option><option>5</option></select></label>
   </div>
 </form>
 
@@ -871,16 +1039,87 @@ a:hover { text-decoration:underline; }
 <div id="results"></div>
 
 <div class="hint">
-  <p>Ищутся сообщения, где есть <b>все</b> написанные слова. Чтобы хватало любого, отметьте «любое из слов».</p>
-  <p>Точная фраза берётся в кавычки: <b>"день рождения"</b>. Большие и маленькие буквы не важны, «е» и «ё» — одно и то же.</p>
-  <p>Слово ищется и внутри других: «работ» найдёт «работа» и «заработал». Чтобы этого не было, отметьте «только целые слова».</p>
+  <p data-h="hint1"></p>
+  <p data-h="hint2"></p>
+  <p data-h="hint3"></p>
 </div>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
 
+const I18N = {
+  ru: {
+    title: "Поиск по переписке",
+    loading: "Загружаю…",
+    notFound: "Не нашёл экспорт переписки. Положите папку экспорта Telegram (ChatExport_…) в папку с программой и обновите страницу или вставьте сюда путь к ней:",
+    open: "Открыть",
+    qph: "Слова для поиска, например: отпуск море",
+    find: "Найти",
+    any: "любое из слов",
+    word: "только целые слова",
+    newest: "сначала новые",
+    from: "от кого",
+    chat: "чат",
+    all: "все",
+    since: "с",
+    until: "по",
+    context: "соседние сообщения",
+    hint1: "Ищутся сообщения, где есть <b>все</b> написанные слова. Чтобы хватало любого, отметьте «любое из слов».",
+    hint2: 'Точная фраза берётся в кавычки: <b>"день рождения"</b>. Большие и маленькие буквы не важны, «е» и «ё» — одно и то же.',
+    hint3: "Слово ищется и внутри других: «работ» найдёт «работа» и «заработал». Чтобы этого не было, отметьте «только целые слова».",
+    fwd: "переслано от",
+    openInChat: "открыть в переписке",
+    searching: "Ищу…",
+    reading: "Читаю переписку…",
+    noConn: "Нет связи с программой. Окно, в котором она запущена, не закрыто?",
+    noStart: "Нет связи с программой. Запустите её заново.",
+  },
+  en: {
+    title: "Telegram chat search",
+    loading: "Loading…",
+    notFound: "No chat export found. Put the Telegram export folder (ChatExport_…) into the program’s folder and reload the page, or paste the path to it here:",
+    open: "Open",
+    qph: "Words to search for, e.g. holiday beach",
+    find: "Search",
+    any: "any of the words",
+    word: "whole words only",
+    newest: "newest first",
+    from: "from",
+    chat: "chat",
+    all: "all",
+    since: "since",
+    until: "until",
+    context: "messages around",
+    hint1: "Finds messages that contain <b>all</b> the words you type. To match any of them, tick “any of the words”.",
+    hint2: 'Put an exact phrase in quotes: <b>"happy birthday"</b>. Upper and lower case don’t matter.',
+    hint3: "Words are also found inside longer ones: “work” finds “worked” and “homework”. To avoid that, tick “whole words only”.",
+    fwd: "forwarded from",
+    openInChat: "open in chat",
+    searching: "Searching…",
+    reading: "Reading the export…",
+    noConn: "Lost connection to the program. Is its window still open?",
+    noStart: "Can’t reach the program. Please start it again.",
+  },
+};
+
+const SERVER_LANG = "__LANG__", LANG_FORCED = __FORCED__;
+function storedLang() {
+  try { return localStorage.getItem("tgsearch-lang"); } catch (e) { return null; }
+}
+let lang = (!LANG_FORCED && I18N[storedLang()]) ? storedLang() : SERVER_LANG;
+const t = (key) => I18N[lang][key];
+
+function applyLang() {
+  document.documentElement.lang = lang;
+  document.title = t("title");
+  document.querySelectorAll("[data-t]").forEach((n) => { n.textContent = t(n.dataset.t); });
+  document.querySelectorAll("[data-h]").forEach((n) => { n.innerHTML = t(n.dataset.h); });
+  document.querySelectorAll("[data-ph]").forEach((n) => { n.placeholder = t(n.dataset.ph); });
+  document.querySelectorAll("[data-lang]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
+}
+
 async function api(path, params) {
-  const r = await fetch(path + "?" + new URLSearchParams(params || {}));
+  const r = await fetch(path + "?" + new URLSearchParams(Object.assign({ lang: lang }, params || {})));
   return r.json();
 }
 
@@ -899,9 +1138,11 @@ function showInfo(d) {
     $("loadbox").hidden = true;
     $("form").hidden = false;
     const sel = $("chat");
+    const keep = sel.selectedIndex;
     sel.length = 1;
     if (d.chats.length > 1) {
       d.chats.forEach((n) => sel.add(new Option(n, n)));
+      if (keep > 0 && keep < sel.length) sel.selectedIndex = keep;
       $("chatwrap").hidden = false;
     } else {
       $("chatwrap").hidden = true;
@@ -931,11 +1172,11 @@ function render(d) {
       const box = el("div", m.hit ? "msg" : "msg ctx");
       const meta = el("div", "meta");
       let extra = " · " + m.date;
-      if (m.fwd) extra += " · переслано от " + m.fwd;
+      if (m.fwd) extra += " · " + t("fwd") + " " + m.fwd;
       if (m.media) extra += " · " + m.media;
       meta.append(el("span", "who", m.sender), extra);
       if (m.link) {
-        const a = el("a", "", "открыть в переписке");
+        const a = el("a", "", t("openInChat"));
         a.href = m.link; a.target = "_blank";
         meta.append(" · ", a);
       }
@@ -957,68 +1198,87 @@ async function doSearch(ev) {
     any: $("any").checked ? "1" : "", word: $("word").checked ? "1" : "", new: $("new").checked ? "1" : "",
   };
   $("summary").className = "";
-  $("summary").textContent = "Ищу…";
+  $("summary").textContent = t("searching");
   try { render(await api("/api/search", p)); searched = true; }
-  catch (e) { render({ error: "Нет связи с утилитой. Она запущена? Окно Терминала не закрыто?" }); }
+  catch (e) { render({ error: t("noConn") }); }
 }
+
+async function loadInfo() {
+  try { showInfo(await api("/api/info")); }
+  catch (e) { $("status").textContent = t("noStart"); $("status").className = "error"; }
+}
+
+document.querySelectorAll("[data-lang]").forEach((b) => b.addEventListener("click", async () => {
+  if (b.dataset.lang === lang) return;
+  lang = b.dataset.lang;
+  try { localStorage.setItem("tgsearch-lang", lang); } catch (e) {}
+  applyLang();
+  await loadInfo();
+  if (searched) doSearch();
+}));
 
 $("form").addEventListener("submit", doSearch);
 $("form").addEventListener("change", (ev) => { if (searched && ev.target.id !== "q") doSearch(); });
 $("loadbox").addEventListener("submit", async (ev) => {
   ev.preventDefault();
-  $("status").textContent = "Читаю переписку…";
-  showInfo(await api("/api/load", { path: $("path").value }));
+  $("status").textContent = t("reading");
+  try { showInfo(await api("/api/load", { path: $("path").value })); }
+  catch (e) { $("status").textContent = t("noConn"); $("status").className = "error"; }
 });
 
-api("/api/info").then(showInfo).catch(() => {
-  $("status").textContent = "Нет связи с утилитой. Запустите её заново.";
-  $("status").className = "error";
-});
+applyLang();
+$("status").textContent = t("loading");
+loadInfo();
 </script>
 </body>
 </html>
 """
 
 
-def run_gui(path: Optional[Path], open_browser: bool = True) -> int:
+def run_gui(path: Optional[Path], open_browser: bool = True, lang_forced: bool = False) -> int:
     import mimetypes
-    import threading
     import webbrowser
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from urllib.parse import parse_qs, quote, unquote, urlparse
 
-    state = {"chats": [], "root": None, "info": "", "error": ""}
+    # error — функция, чтобы текст ошибки выдавался на языке, выбранном на странице
+    state = {"chats": [], "total": 0, "root": None, "error": None}
     lock = threading.Lock()
     max_shown = 300
 
+    def fail(make_text) -> None:
+        with lock:
+            state["error"] = make_text
+
     def load(p: Path) -> None:
         try:
-            chats, fmt = load_export(p)
+            chats, _fmt = load_export(p)
             total = sum(len(c.messages) for c in chats)
             if not total:
-                raise ExportError("в экспорте не нашлось ни одного сообщения")
+                raise ExportError("в экспорте не нашлось ни одного сообщения",
+                                  "no messages found in the export")
         except ExportError as e:
-            state["error"] = f"Ошибка: {e}"
-            return
+            return fail(lambda e=e: f"{T('Ошибка', 'Error')}: {e}")
         except json.JSONDecodeError:
-            state["error"] = "Ошибка: не удалось прочитать result.json. Возможно, экспорт ещё не закончился."
-            return
+            return fail(lambda: T(
+                "Ошибка: не удалось прочитать result.json. Возможно, экспорт ещё не закончился.",
+                "Error: couldn't read result.json. Maybe the export hasn't finished yet."))
         except OSError as e:
-            state["error"] = f"Ошибка: не удалось прочитать экспорт: {e}"
-            return
+            return fail(lambda e=e: T(f"Ошибка: не удалось прочитать экспорт: {e}",
+                                      f"Error: couldn't read the export: {e}"))
         root = p.expanduser().resolve()
-        where = (f"из чата «{chats[0].name}»" if len(chats) == 1
-                 else f"из {fmt_n(len(chats))} {plural(len(chats), 'чата', 'чатов', 'чатов')}")
         with lock:
-            state.update(chats=chats, root=root if root.is_dir() else root.parent, error="",
-                         info=f"Загружено {fmt_n(total)} "
-                              f"{plural(total, 'сообщение', 'сообщения', 'сообщений')} {where}.")
-        print(state["info"])
+            state.update(chats=chats, total=total, error=None,
+                         root=root if root.is_dir() else root.parent)
+        print(loaded_line(chats, total) + ".")
 
     def info() -> dict:
         with lock:
-            return {"loaded": bool(state["chats"]), "info": state["info"], "error": state["error"],
-                    "chats": [c.name for c in state["chats"]]}
+            chats, total, error = state["chats"], state["total"], state["error"]
+        return {"loaded": bool(chats),
+                "info": loaded_line(chats, total) + "." if chats else "",
+                "error": error() if error else "",
+                "chats": [c.title for c in chats]}
 
     def link(m: Message, root: Path) -> str:
         if m.source is None or m.msg_id is None:
@@ -1033,19 +1293,19 @@ def run_gui(path: Optional[Path], open_browser: bool = True) -> int:
         with lock:
             chats, root = state["chats"], state["root"]
         if not chats:
-            return {"error": "Сначала укажите папку с экспортом."}
+            return {"error": T("Сначала укажите папку с экспортом.", "Choose the export folder first.")}
         q = qs.get("q", "").strip()
         ns = argparse.Namespace(sender=qs.get("from", "").strip() or None,
                                 chat=qs.get("chat") or None,
                                 since=qs.get("since") or None, until=qs.get("until") or None)
         if not q and not (ns.sender or ns.chat or ns.since or ns.until):
-            return {"error": "Напишите слово для поиска."}
+            return {"error": T("Напишите слово для поиска.", "Type a word to search for.")}
         try:
             matcher = Matcher(parse_terms(q.split()), any_mode=qs.get("any") == "1",
                               whole_word=qs.get("word") == "1")
             hits = search(chats, matcher, ns)
         except QueryError as e:
-            return {"error": f"Ошибка: {e}"}
+            return {"error": f"{T('Ошибка', 'Error')}: {e}"}
         newest = qs.get("new") == "1"
         if newest:
             hits.reverse()
@@ -1056,9 +1316,9 @@ def run_gui(path: Optional[Path], open_browser: bool = True) -> int:
         return {
             "summary": summary_line(len(hits), len({id(m.chat) for m in hits}), multi, len(shown)),
             "multi": multi,
-            "blocks": [{"chat": chat.name, "items": [{
-                "date": _fmt_dt(m.date), "sender": m.sender or "—", "fwd": m.forwarded_from,
-                "media": m.media, "hit": hit, "link": link(m, root),
+            "blocks": [{"chat": chat.title, "items": [{
+                "date": _fmt_dt(m.date), "sender": sender_label(m), "fwd": m.forwarded_from,
+                "media": media_label(m.media) if m.media else "", "hit": hit, "link": link(m, root),
                 "html": _highlight_html(m.text, matcher.spans(m.text) if hit else []),
             } for m, hit in items]} for chat, items in blocks],
         }
@@ -1085,6 +1345,7 @@ def run_gui(path: Optional[Path], open_browser: bool = True) -> int:
                 return self._send(403, b"Forbidden", "text/plain")
             url = urlparse(self.path)
             qs = {k: v[-1] for k, v in parse_qs(url.query, keep_blank_values=True).items()}
+            _local.lang = qs.get("lang") if qs.get("lang") in LANGS else None
             if url.path == "/":
                 return self._send(200, page, "text/html; charset=utf-8")
             if url.path == "/api/info":
@@ -1122,13 +1383,15 @@ def run_gui(path: Optional[Path], open_browser: bool = True) -> int:
 
     example = (r"C:\Users\…\Downloads\Telegram Desktop\ChatExport_2026-11-28" if IS_WINDOWS
                else "/Users/…/Downloads/Telegram Desktop/ChatExport_2026-11-28")
-    page = GUI_PAGE.replace("__PATH_EXAMPLE__", htmllib.escape(example)).encode("utf-8")
+    page = (GUI_PAGE.replace("__PATH_EXAMPLE__", htmllib.escape(example))
+            .replace("__LANG__", get_lang())
+            .replace("__FORCED__", "true" if lang_forced else "false")).encode("utf-8")
 
     if path is not None:
-        print("Читаю переписку…")
+        print(T("Читаю переписку…", "Reading the chat export…"))
         load(path)
         if state["error"]:
-            print(state["error"])
+            print(state["error"]())
 
     class Server(ThreadingHTTPServer):
         # На Windows SO_REUSEADDR позволяет двум программам занять один порт — там он не нужен.
@@ -1139,15 +1402,19 @@ def run_gui(path: Optional[Path], open_browser: bool = True) -> int:
     except OSError:                       # порт занят — берём любой свободный
         server = Server(("127.0.0.1", 0), Handler)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
-    print(f"\nОкно поиска открыто в браузере: {url}")
-    print("Не закрывайте это окно, пока пользуетесь поиском.")
-    print("Чтобы выключить поиск, закройте это окно или нажмите Ctrl+C.")
+    print()
+    print(T(f"Окно поиска открыто в браузере: {url}",
+            f"The search window is open in your browser: {url}"))
+    print(T("Не закрывайте это окно, пока пользуетесь поиском.",
+            "Keep this window open while you are searching."))
+    print(T("Чтобы выключить поиск, закройте это окно или нажмите Ctrl+C.",
+            "To stop, close this window or press Ctrl+C."))
     if open_browser:
         threading.Timer(0.6, webbrowser.open, args=(url,)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nПоиск выключен.")
+        print("\n" + T("Поиск выключен.", "Search stopped."))
     finally:
         server.server_close()
     return 0
@@ -1155,57 +1422,119 @@ def run_gui(path: Optional[Path], open_browser: bool = True) -> int:
 
 # ─────────────────────────── Командная строка ───────────────────────────
 
-DESCRIPTION = """\
+
+def _examples(title: str, rows: Sequence[Tuple[str, str]]) -> str:
+    width = max(len(cmd) for cmd, note in rows if note) + 2
+    return title + "\n" + "\n".join(f"  {cmd.ljust(width)}{note}".rstrip() for cmd, note in rows)
+
+
+def description() -> str:
+    return T("""\
 Поиск слов в экспортированной переписке Telegram (форматы HTML и JSON).
 
 По умолчанию ищутся сообщения, где есть ВСЕ указанные слова. Регистр букв
 не важен, «е» и «ё» — одна буква, а слово ищется и внутри других слов:
-«работ» найдёт «работа», «заработал» (чтобы этого не было, добавьте -w)."""
+«работ» найдёт «работа», «заработал» (чтобы этого не было, добавьте -w).""", """\
+Search for words in chats exported from Telegram Desktop (HTML or JSON).
 
-CLI_EXAMPLES = """\
-Примеры:
-  tgsearch.py ЭКСПОРТ отпуск                 найти «отпуск»
-  tgsearch.py ЭКСПОРТ отпуск море            оба слова в одном сообщении
-  tgsearch.py ЭКСПОРТ отпуск море -a         любое из слов
-  tgsearch.py ЭКСПОРТ "день рождения"        точная фраза
-  tgsearch.py ЭКСПОРТ кот -w                 только «кот», без «котлеты»
-  tgsearch.py ЭКСПОРТ деньги -f Маша --since 2024-01-01
-  tgsearch.py ЭКСПОРТ встреча -C 3           и по 3 сообщения до и после
-  tgsearch.py ЭКСПОРТ отпуск -s итоги.html   сохранить результаты в файл
-  tgsearch.py ЭКСПОРТ                        интерактивный режим
-  tgsearch.py --gui                          окно поиска в браузере
-  tgsearch.py отпуск                         экспорт найдётся сам (см. ниже)
+By default it finds messages that contain ALL the given words. Case doesn't
+matter, and a word is also found inside longer words: "work" finds "worked"
+and "homework" (add -w to prevent that).""")
+
+
+def cli_examples() -> str:
+    if get_lang() == "en":
+        return _examples("Examples:", [
+            ("tgsearch.py EXPORT holiday", 'find "holiday"'),
+            ("tgsearch.py EXPORT holiday beach", "both words in one message"),
+            ("tgsearch.py EXPORT holiday beach -a", "any of the words"),
+            ('tgsearch.py EXPORT "happy birthday"', "exact phrase"),
+            ("tgsearch.py EXPORT cat -w", 'only "cat", not "category"'),
+            ("tgsearch.py EXPORT money -f Alice --since 2024-01-01", ""),
+            ("tgsearch.py EXPORT meeting -C 3", "plus 3 messages before and after"),
+            ("tgsearch.py EXPORT holiday -s results.html", "save the results to a file"),
+            ("tgsearch.py EXPORT", "interactive mode"),
+            ("tgsearch.py --gui", "search window in the browser"),
+            ("tgsearch.py holiday", "the export is found automatically (see below)"),
+            ("tgsearch.py --lang ru", "Russian interface"),
+        ]) + """
+
+EXPORT is an export folder (ChatExport_…/DataExport_…), result.json or messages.html.
+You can drag the folder into the Terminal (command prompt) window to paste its path.
+Without EXPORT the program looks for exports in its own folder (all of them),
+and if there are none, takes the newest one in Downloads/Telegram Desktop."""
+    return _examples("Примеры:", [
+        ("tgsearch.py ЭКСПОРТ отпуск", "найти «отпуск»"),
+        ("tgsearch.py ЭКСПОРТ отпуск море", "оба слова в одном сообщении"),
+        ("tgsearch.py ЭКСПОРТ отпуск море -a", "любое из слов"),
+        ('tgsearch.py ЭКСПОРТ "день рождения"', "точная фраза"),
+        ("tgsearch.py ЭКСПОРТ кот -w", "только «кот», без «котлеты»"),
+        ("tgsearch.py ЭКСПОРТ деньги -f Маша --since 2024-01-01", ""),
+        ("tgsearch.py ЭКСПОРТ встреча -C 3", "и по 3 сообщения до и после"),
+        ("tgsearch.py ЭКСПОРТ отпуск -s итоги.html", "сохранить результаты в файл"),
+        ("tgsearch.py ЭКСПОРТ", "интерактивный режим"),
+        ("tgsearch.py --gui", "окно поиска в браузере"),
+        ("tgsearch.py отпуск", "экспорт найдётся сам (см. ниже)"),
+        ("tgsearch.py --lang en", "интерфейс на английском"),
+    ]) + """
 
 ЭКСПОРТ — папка экспорта (ChatExport_…/DataExport_…), result.json или messages.html.
 Папку можно просто перетащить в окно Терминала (командной строки) — путь подставится сам.
-Если ЭКСПОРТ не указан, утилита ищет экспорты в своей папке (все сразу),
+Если ЭКСПОРТ не указан, программа ищет экспорты в своей папке (все сразу),
 а если там нет — самый свежий в папке «Загрузки/Telegram Desktop»."""
 
-INTERACTIVE_EXAMPLES = """\
-Примеры:
-  отпуск море               оба слова в одном сообщении
-  отпуск море -a            любое из слов
-  "день рождения"           точная фраза
-  кот -w                    только «кот», без «котлеты»
-  деньги -f Маша -C 2       от Маши и по 2 сообщения вокруг
-  -f Маша --count           статистика по сообщениям Маши
-  q                         выход"""
 
-_EXAMPLE_CMD = (
-    r'py tgsearch.py "C:\Users\Имя\Downloads\Telegram Desktop\ChatExport_2026-11-28" отпуск'
-    if IS_WINDOWS else
-    r"python3 tgsearch.py ~/Downloads/Telegram\ Desktop/ChatExport_2026-11-28 отпуск"
-)
-_TERMINAL = "командной строки" if IS_WINDOWS else "Терминала"
+def interactive_examples() -> str:
+    if get_lang() == "en":
+        return _examples("Examples:", [
+            ("holiday beach", "both words in one message"),
+            ("holiday beach -a", "any of the words"),
+            ('"happy birthday"', "exact phrase"),
+            ("cat -w", 'only "cat", not "category"'),
+            ("money -f Alice -C 2", "from Alice, plus 2 messages around"),
+            ("-f Alice --count", "statistics for Alice's messages"),
+            ("q", "quit"),
+        ])
+    return _examples("Примеры:", [
+        ("отпуск море", "оба слова в одном сообщении"),
+        ("отпуск море -a", "любое из слов"),
+        ('"день рождения"', "точная фраза"),
+        ("кот -w", "только «кот», без «котлеты»"),
+        ("деньги -f Маша -C 2", "от Маши и по 2 сообщения вокруг"),
+        ("-f Маша --count", "статистика по сообщениям Маши"),
+        ("q", "выход"),
+    ])
 
-NO_EXPORT_HELP = f"""\
+
+def no_export_help() -> str:
+    if get_lang() == "en":
+        example = (r'py tgsearch.py "C:\Users\Name\Downloads\Telegram Desktop\ChatExport_2026-11-28" holiday'
+                   if IS_WINDOWS else
+                   r"python3 tgsearch.py ~/Downloads/Telegram\ Desktop/ChatExport_2026-11-28 holiday")
+        terminal = "command prompt" if IS_WINDOWS else "Terminal"
+        return f"""\
+Couldn't find a chat export automatically.
+
+Put the export folder (ChatExport_…) next to tgsearch.py
+or give the path to it as the first argument, for example:
+  {example}
+
+You can drag the folder into the {terminal} window to paste its path.
+
+How to export: Telegram Desktop → open the chat → ⋮ (three dots) →
+"Export chat history". Both HTML and JSON formats work."""
+    example = (r'py tgsearch.py "C:\Users\Имя\Downloads\Telegram Desktop\ChatExport_2026-11-28" отпуск'
+               if IS_WINDOWS else
+               r"python3 tgsearch.py ~/Downloads/Telegram\ Desktop/ChatExport_2026-11-28 отпуск")
+    terminal = "командной строки" if IS_WINDOWS else "Терминала"
+    return f"""\
 Не нашёл экспорт переписки автоматически.
 
 Положите папку экспорта (ChatExport_…) рядом с tgsearch.py
 или укажите путь к ней первым аргументом, например:
-  {_EXAMPLE_CMD}
+  {example}
 
-Папку можно просто перетащить в окно {_TERMINAL} — путь подставится сам.
+Папку можно просто перетащить в окно {terminal} — путь подставится сам.
 
 Как сделать экспорт: Telegram Desktop → откройте чат → ⋮ (три точки) →
 «Экспорт истории чата». Подойдёт и формат HTML, и JSON."""
@@ -1219,75 +1548,114 @@ _ARG_ERRORS = [
     (re.compile(r"unrecognized arguments: (.*)"), r"неизвестные параметры: \1"),
     (re.compile(r"argument (\S+): expected one argument"), r"после \1 нужно указать значение"),
     (re.compile(r"argument (\S+): invalid int value: (.*)"), r"\1: нужно целое число, а не \2"),
+    (re.compile(r"argument (\S+): invalid choice: (.*?) \(choose from (.*)\)"),
+     r"\1: нельзя \2, можно: \3"),
 ]
 
 
-class RuHelpFormatter(argparse.RawDescriptionHelpFormatter):
+class HelpFormatter(argparse.RawDescriptionHelpFormatter):
     def add_usage(self, usage, actions, groups, prefix=None):
-        return super().add_usage(usage, actions, groups, prefix or "Использование: ")
+        return super().add_usage(usage, actions, groups,
+                                 prefix or T("Использование: ", "Usage: "))
 
 
-class RuArgumentParser(argparse.ArgumentParser):
+class ArgumentParser(argparse.ArgumentParser):
+    """argparse с сообщениями на языке интерфейса."""
+
     def __init__(self, *args, raise_errors: bool = False, **kw):
         self.raise_errors = raise_errors
         super().__init__(*args, **kw)
 
     def error(self, message):
-        for rx, repl in _ARG_ERRORS:
-            message = rx.sub(repl, message)
+        if get_lang() == "ru":
+            for rx, repl in _ARG_ERRORS:
+                message = rx.sub(repl, message)
         if self.raise_errors:
             raise ArgError(message)
         self.print_usage(sys.stderr)
-        self.exit(2, f"Ошибка: {message}\n")
+        self.exit(2, f"{T('Ошибка', 'Error')}: {message}\n")
 
 
-def build_parser(interactive: bool = False) -> RuArgumentParser:
-    p = RuArgumentParser(
+def build_parser(interactive: bool = False) -> ArgumentParser:
+    word, export = T("СЛОВО", "WORD"), T("ЭКСПОРТ", "EXPORT")
+    p = ArgumentParser(
         prog="tgsearch.py",
-        usage="СЛОВА [параметры]" if interactive else "%(prog)s [ЭКСПОРТ] [СЛОВА ...] [параметры]",
-        description=None if interactive else DESCRIPTION,
-        epilog=INTERACTIVE_EXAMPLES if interactive else CLI_EXAMPLES,
-        formatter_class=RuHelpFormatter, add_help=False, raise_errors=interactive,
+        usage=(T("СЛОВА [параметры]", "WORDS [options]") if interactive
+               else T("%(prog)s [ЭКСПОРТ] [СЛОВА ...] [параметры]",
+                      "%(prog)s [EXPORT] [WORDS ...] [options]")),
+        description=None if interactive else description(),
+        epilog=interactive_examples() if interactive else cli_examples(),
+        formatter_class=HelpFormatter, add_help=False, raise_errors=interactive,
     )
-    p._positionals.title = "Что искать"
-    p._optionals.title = "Общее"
+    p._positionals.title = T("Что искать", "What to search for")
+    p._optionals.title = T("Общее", "General")
     if interactive:
-        p.add_argument("query", nargs="*", metavar="СЛОВО", help="слова; фразу берите в кавычки")
+        p.add_argument("query", nargs="*", metavar=word,
+                       help=T("слова; фразу берите в кавычки", "words; put a phrase in quotes"))
     else:
-        p.add_argument("args", nargs="*", metavar="СЛОВО",
-                       help="сначала (необязательно) путь к экспорту, потом слова; "
-                            "фразу берите в кавычки")
-        p.add_argument("-p", "--path", metavar="ЭКСПОРТ", help="путь к экспорту отдельным параметром")
-        p.add_argument("--gui", action="store_true", help="открыть простое окно поиска в браузере")
-    p.add_argument("-h", "--help", action="help", help="показать эту справку")
+        p.add_argument("args", nargs="*", metavar=word,
+                       help=T("сначала (необязательно) путь к экспорту, потом слова; "
+                              "фразу берите в кавычки",
+                              "first (optionally) the path to the export, then the words; "
+                              "put a phrase in quotes"))
+        p.add_argument("-p", "--path", metavar=export,
+                       help=T("путь к экспорту отдельным параметром",
+                              "the path to the export as a separate option"))
+        p.add_argument("--gui", action="store_true",
+                       help=T("открыть простое окно поиска в браузере",
+                              "open a simple search window in the browser"))
+        p.add_argument("--lang", type=_lang_code, choices=LANGS, metavar="ru|en",
+                       help=T("язык интерфейса: ru — русский, en — английский "
+                              "(обычно как в системе)",
+                              "interface language: ru (Russian) or en (English); "
+                              "by default the system language"))
+    p.add_argument("-h", "--help", action="help", help=T("показать эту справку", "show this help"))
 
-    g = p.add_argument_group("Как искать")
+    g = p.add_argument_group(T("Как искать", "Search options"))
     g.add_argument("-a", "--any", action="store_true",
-                   help="достаточно любого из слов (по умолчанию нужны все)")
+                   help=T("достаточно любого из слов (по умолчанию нужны все)",
+                          "any of the words is enough (by default all are required)"))
     g.add_argument("-w", "--word", action="store_true",
-                   help="только целые слова: «кот» не найдёт «котлету»")
-    g.add_argument("-x", "--not", dest="exclude", action="append", default=[], metavar="СЛОВО",
-                   help="исключить сообщения с этим словом (можно несколько раз)")
-    g.add_argument("--case", action="store_true", help="учитывать большие и маленькие буквы")
-    g.add_argument("-r", "--regex", action="store_true", help="запрос — регулярное выражение")
+                   help=T("только целые слова: «кот» не найдёт «котлету»",
+                          'whole words only: "cat" won\'t find "category"'))
+    g.add_argument("-x", "--not", dest="exclude", action="append", default=[], metavar=word,
+                   help=T("исключить сообщения с этим словом (можно несколько раз)",
+                          "skip messages containing this word (can be repeated)"))
+    g.add_argument("--case", action="store_true",
+                   help=T("учитывать большие и маленькие буквы", "case-sensitive search"))
+    g.add_argument("-r", "--regex", action="store_true",
+                   help=T("запрос — регулярное выражение", "the query is a regular expression"))
 
-    f = p.add_argument_group("Фильтры")
-    f.add_argument("-f", "--from", dest="sender", metavar="ИМЯ",
-                   help="только сообщения этого человека (достаточно части имени)")
-    f.add_argument("--chat", metavar="НАЗВАНИЕ", help="только в этом чате (для полного экспорта)")
-    f.add_argument("--since", metavar="ДАТА", help="не раньше даты: 2024-01-31 или 31.01.2024")
-    f.add_argument("--until", metavar="ДАТА", help="не позже даты")
+    f = p.add_argument_group(T("Фильтры", "Filters"))
+    f.add_argument("-f", "--from", dest="sender", metavar=T("ИМЯ", "NAME"),
+                   help=T("только сообщения этого человека (достаточно части имени)",
+                          "only messages from this person (part of the name is enough)"))
+    f.add_argument("--chat", metavar=T("НАЗВАНИЕ", "CHAT"),
+                   help=T("только в этом чате (для полного экспорта)",
+                          "only in this chat (for a full account export)"))
+    f.add_argument("--since", metavar=T("ДАТА", "DATE"),
+                   help=T("не раньше даты: 2024-01-31 или 31.01.2024",
+                          "not before this date: 2024-01-31 or 31.01.2024"))
+    f.add_argument("--until", metavar=T("ДАТА", "DATE"),
+                   help=T("не позже даты", "not after this date"))
 
-    o = p.add_argument_group("Вывод")
+    o = p.add_argument_group(T("Вывод", "Output"))
     o.add_argument("-C", "--context", type=int, default=0, metavar="N",
-                   help="показать N сообщений до и после найденного")
-    o.add_argument("-l", "--limit", type=int, metavar="N", help="показать не больше N результатов")
-    o.add_argument("--new", dest="newest", action="store_true", help="сначала новые")
+                   help=T("показать N сообщений до и после найденного",
+                          "show N messages before and after each match"))
+    o.add_argument("-l", "--limit", type=int, metavar="N",
+                   help=T("показать не больше N результатов", "show at most N results"))
+    o.add_argument("--new", dest="newest", action="store_true",
+                   help=T("сначала новые", "newest first"))
     o.add_argument("--count", action="store_true",
-                   help="только статистика: сколько, от кого, по годам")
-    o.add_argument("-s", "--save", metavar="ФАЙЛ",
-                   help="сохранить результаты в файл .txt или .html (в .html — со ссылками на оригинал)")
-    o.add_argument("--no-color", action="store_true", help="без цветной подсветки")
+                   help=T("только статистика: сколько, от кого, по годам",
+                          "statistics only: how many, from whom, by year"))
+    o.add_argument("-s", "--save", metavar=T("ФАЙЛ", "FILE"),
+                   help=T("сохранить результаты в файл .txt или .html (в .html — со ссылками на оригинал)",
+                          "save the results to a .txt or .html file "
+                          "(.html includes links to the original)"))
+    o.add_argument("--no-color", action="store_true",
+                   help=T("без цветной подсветки", "no color highlighting"))
     return p
 
 
@@ -1305,12 +1673,15 @@ def split_line(line: str) -> List[str]:
 
 def interactive(chats: Sequence[Chat], base_ns, st: Style) -> None:
     parser = build_parser(interactive=True)
-    print("Напишите слово или несколько слов и нажмите Enter.")
-    print("Примеры: отпуск море · \"день рождения\" · кот -w · деньги -f Маша -C 2")
-    print("? — все параметры, q — выход.\n")
+    print(T("Напишите слово или несколько слов и нажмите Enter.",
+            "Type a word or several words and press Enter."))
+    print(T('Примеры: отпуск море · "день рождения" · кот -w · деньги -f Маша -C 2',
+            'Examples: holiday beach · "happy birthday" · cat -w · money -f Alice -C 2'))
+    print(T("? — все параметры, q — выход.", "? shows all options, q quits.") + "\n")
+    prompt = T("поиск › ", "search › ")
     while True:
         try:
-            line = input("поиск › ").strip()
+            line = input(prompt).strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return
@@ -1328,9 +1699,9 @@ def interactive(chats: Sequence[Chat], base_ns, st: Style) -> None:
             print()
             run_query(chats, ns.query, ns, st)
         except ArgError as e:
-            print(f"Ошибка: {e}. Напишите ? для справки.")
+            print(T(f"Ошибка: {e}. Напишите ? для справки.", f"Error: {e}. Type ? for help."))
         except QueryError as e:
-            print(f"Ошибка: {e}")
+            print(f"{T('Ошибка', 'Error')}: {e}")
         except SystemExit:
             pass
         print()
@@ -1343,7 +1714,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         except (AttributeError, ValueError):
             pass
 
+    argv = list(sys.argv[1:] if argv is None else argv)
+    lang_forced = choose_lang(argv)          # до справки: она должна быть на нужном языке
     ns = build_parser().parse_intermixed_args(argv)
+    if ns.lang:
+        set_lang(ns.lang)
+        lang_forced = True
     tokens = list(ns.args)
     path = Path(ns.path).expanduser() if ns.path else None
     if path is None and tokens:
@@ -1352,40 +1728,43 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             path = first
             tokens.pop(0)
         elif "/" in tokens[0] or (IS_WINDOWS and "\\" in tokens[0]):
-            print(f"Ошибка: не найдено «{tokens[0]}»", file=sys.stderr)
+            print(T(f"Ошибка: не найдено «{tokens[0]}»", f"Error: not found: {tokens[0]}"),
+                  file=sys.stderr)
             return 2
     if path is None:
         path, note = find_default_export()
         if path is not None:
-            print(f"Беру экспорт: {path}{note}", file=sys.stderr)
+            print(f"{T('Беру экспорт', 'Using the export')}: {path}{note}", file=sys.stderr)
         elif not ns.gui:
-            print(NO_EXPORT_HELP, file=sys.stderr)
+            print(no_export_help(), file=sys.stderr)
             return 2
 
     if ns.gui:
-        return run_gui(path, open_browser="TGSEARCH_NO_BROWSER" not in os.environ)
+        return run_gui(path, open_browser="TGSEARCH_NO_BROWSER" not in os.environ,
+                       lang_forced=lang_forced)
 
+    error = T("Ошибка", "Error")
     try:
         chats, fmt = load_export(path)
     except ExportError as e:
-        print(f"Ошибка: {e}", file=sys.stderr)
+        print(f"{error}: {e}", file=sys.stderr)
         return 2
     except json.JSONDecodeError as e:
-        print(f"Ошибка: не удалось прочитать JSON ({e}). Возможно, экспорт ещё не закончился.",
+        print(T(f"Ошибка: не удалось прочитать JSON ({e}). Возможно, экспорт ещё не закончился.",
+                f"Error: couldn't read the JSON ({e}). Maybe the export hasn't finished yet."),
               file=sys.stderr)
         return 2
     except OSError as e:
-        print(f"Ошибка: не удалось прочитать экспорт: {e}", file=sys.stderr)
+        print(T(f"Ошибка: не удалось прочитать экспорт: {e}",
+                f"Error: couldn't read the export: {e}"), file=sys.stderr)
         return 2
 
     total = sum(len(c.messages) for c in chats)
     if not total:
-        print("В экспорте не нашлось ни одного сообщения.", file=sys.stderr)
+        print(T("В экспорте не нашлось ни одного сообщения.", "No messages found in the export."),
+              file=sys.stderr)
         return 2
-    where = (f"из чата «{chats[0].name}»" if len(chats) == 1
-             else f"из {fmt_n(len(chats))} {plural(len(chats), 'чата', 'чатов', 'чатов')}")
-    print(f"Загружено {fmt_n(total)} {plural(total, 'сообщение', 'сообщения', 'сообщений')} "
-          f"{where} ({fmt}).\n", file=sys.stderr)
+    print(f"{loaded_line(chats, total)} ({fmt}).\n", file=sys.stderr)
 
     color = (not ns.no_color and sys.stdout.isatty() and "NO_COLOR" not in os.environ
              and _enable_windows_colors())
@@ -1394,7 +1773,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         try:
             found = run_query(chats, tokens, ns, st)
         except QueryError as e:
-            print(f"Ошибка: {e}", file=sys.stderr)
+            print(f"{error}: {e}", file=sys.stderr)
             return 2
         return 0 if found else 1
     interactive(chats, ns, st)
