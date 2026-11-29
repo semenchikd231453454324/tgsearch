@@ -1,0 +1,14 @@
+# Выгрузки переписки — личные данные, в репозиторий им нельзя
+ChatExport_*/
+DataExport_*/
+result.json
+messages*.html
+
+# Сохранённые результаты поиска
+*.html
+*.txt
+
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

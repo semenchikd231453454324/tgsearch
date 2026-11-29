@@ -1,0 +1,5 @@
+* text=auto
+*.py text eol=lf
+*.command text eol=lf
+# .bat хранится как есть, с переводами строк Windows (CRLF)
+*.bat -text
