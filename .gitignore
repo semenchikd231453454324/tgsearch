@@ -8,6 +8,9 @@ messages*.html
 *.html
 *.txt
 
+# Собранные архивы (выкладываются в релизы, а не в репозиторий)
+dist/
+
 __pycache__/
 *.pyc
 .DS_Store

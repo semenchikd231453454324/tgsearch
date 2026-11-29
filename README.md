@@ -9,9 +9,20 @@
 
 > *English: a zero-dependency Python tool for searching chats exported from Telegram Desktop (HTML or JSON), with a tiny local web UI. Run `python3 tgsearch.py --gui`, or `python3 tgsearch.py <export folder> <words>` in a terminal. The interface is in Russian.*
 
+## Скачать
+
+| Система | Архив |
+|---|---|
+| **Windows** | [⬇ tgsearch-windows.zip](https://github.com/semenchikd231453454324/tgsearch/releases/latest/download/tgsearch-windows.zip) |
+| **macOS** | [⬇ tgsearch-macos.zip](https://github.com/semenchikd231453454324/tgsearch/releases/latest/download/tgsearch-macos.zip) |
+| **Linux** | [⬇ tgsearch-linux.tar.gz](https://github.com/semenchikd231453454324/tgsearch/releases/latest/download/tgsearch-linux.tar.gz) |
+
+Распакуйте архив и откройте `README.txt` внутри: там коротко написано, что делать дальше.
+Все версии лежат на странице [Releases](https://github.com/semenchikd231453454324/tgsearch/releases).
+
 ## Установка
 
-1. Скачайте программу: зелёная кнопка **Code → Download ZIP** вверху этой страницы, затем распакуйте архив.
+1. Скачайте архив для своей системы (ссылки выше) и распакуйте его.
    Или через git: `git clone https://github.com/semenchikd231453454324/tgsearch.git`
 2. Проверьте, что есть Python 3:
    - **macOS** — обычно уже установлен. Если при первом запуске система предложит установить «инструменты разработчика», согласитесь.
@@ -33,7 +44,8 @@
 |---|---|
 | macOS | двойной щелчок по `start-macos.command` |
 | Windows | двойной щелчок по `start-windows.bat` |
-| Linux и любая другая | `python3 tgsearch.py --gui` |
+| Linux | `./start-linux.sh` |
+| любая система | `python3 tgsearch.py --gui` |
 
 Откроется окно консоли (не закрывайте его, пока ищете) и страница поиска в браузере.
 Чтобы выключить поиск, закройте окно консоли.
@@ -98,6 +110,13 @@ python3 tgsearch.py                               # режим «вопрос �
 1. Путь, если вы его указали: папка выгрузки, `result.json` или `messages.html`.
 2. Все выгрузки в папке рядом с `tgsearch.py`.
 3. Самая свежая папка `ChatExport_…` / `DataExport_…` в «Загрузках» (`Downloads/Telegram Desktop`).
+
+## Как собрать архивы для релиза
+
+```bash
+python3 tools/build_archives.py
+gh release create vX.Y dist/* --title "tgsearch X.Y" --notes "что нового"
+```
 
 ## Лицензия
 
