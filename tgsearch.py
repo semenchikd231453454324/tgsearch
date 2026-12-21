@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """
-tgsearch — поиск слов в экспортированной переписке Telegram.
 tgsearch — search for words in chats exported from Telegram Desktop.
+tgsearch — поиск слов в экспортированной переписке Telegram.
 
 Понимает оба формата экспорта Telegram Desktop:
   • HTML — папка с messages.html, messages2.html, …
   • JSON — файл result.json («машиночитаемый» формат)
 Работает и с экспортом одного чата, и с полным экспортом аккаунта.
 Нужен только Python 3.8+, никаких дополнительных библиотек.
-Работает на macOS, Windows и Linux. Интерфейс на русском и английском.
+Работает на macOS, Windows и Linux. Интерфейс на английском (по умолчанию) и русском.
 
-Запуск:  python3 tgsearch.py --help      (на Windows: py tgsearch.py --help)
-Run:     python3 tgsearch.py --lang en --help
+Run:     python3 tgsearch.py --help      (on Windows: py tgsearch.py --help)
+Запуск:  python3 tgsearch.py --help --lang ru
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.2"
+__version__ = "1.3"
 
 IS_WINDOWS = os.name == "nt"
 PYTHON_CMD = "py" if IS_WINDOWS else "python3"
@@ -57,7 +57,7 @@ def _enable_windows_colors() -> bool:
 # ───────────────────────────── Язык интерфейса ─────────────────────────────
 
 LANGS = ("ru", "en")
-_default_lang = "ru"
+_default_lang = "en"
 _local = threading.local()      # окно поиска: у каждого запроса из браузера свой язык
 
 
@@ -79,34 +79,8 @@ def _lang_code(s: str) -> str:
     return (s or "").strip().lower()[:2]
 
 
-def system_lang() -> str:
-    """Язык системы: русский или (для всех остальных) английский."""
-    for var in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"):
-        m = re.match(r"([a-z]{2,3})(?:[_.@:-]|$)", os.environ.get(var, "").lower())
-        if m and m.group(1) != "utf":
-            return "ru" if m.group(1) == "ru" else "en"
-    if IS_WINDOWS:
-        try:
-            import ctypes
-            primary = ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF
-            return "ru" if primary == 0x19 else "en"          # 0x19 — LANG_RUSSIAN
-        except Exception:
-            pass
-    if sys.platform == "darwin":
-        try:
-            import subprocess
-            out = subprocess.run(["defaults", "read", "-g", "AppleLanguages"],
-                                 capture_output=True, text=True, timeout=3).stdout
-            m = re.search(r"[A-Za-z]{2}", out)
-            if m:
-                return "ru" if m.group(0).lower() == "ru" else "en"
-        except Exception:
-            pass
-    return "en"
-
-
 def choose_lang(argv: Sequence[str]) -> bool:
-    """--lang, потом переменная TGSEARCH_LANG, потом язык системы. True — язык задан явно."""
+    """--lang, потом переменная TGSEARCH_LANG, иначе английский. True — язык задан явно."""
     for i, a in enumerate(argv):
         if a == "--lang" and i + 1 < len(argv):
             value = argv[i + 1]
@@ -121,7 +95,6 @@ def choose_lang(argv: Sequence[str]) -> bool:
     if env in LANGS:
         set_lang(env)
         return True
-    set_lang(system_lang())
     return False
 
 
@@ -1011,7 +984,7 @@ a:hover { text-decoration:underline; }
 <header>
   <h1 data-t="title"></h1>
   <div class="lang" role="group" aria-label="Language / Язык">
-    <button type="button" data-lang="ru" title="Русский">RU</button><button type="button" data-lang="en" title="English">EN</button>
+    <button type="button" data-lang="en" title="English">EN</button><button type="button" data-lang="ru" title="Русский">RU</button>
   </div>
 </header>
 <p id="status"></p>
@@ -1605,10 +1578,10 @@ def build_parser(interactive: bool = False) -> ArgumentParser:
                        help=T("открыть простое окно поиска в браузере",
                               "open a simple search window in the browser"))
         p.add_argument("--lang", type=_lang_code, choices=LANGS, metavar="ru|en",
-                       help=T("язык интерфейса: ru — русский, en — английский "
-                              "(обычно как в системе)",
-                              "interface language: ru (Russian) or en (English); "
-                              "by default the system language"))
+                       help=T("язык интерфейса: en — английский (по умолчанию), "
+                              "ru — русский",
+                              "interface language: en (English, the default) "
+                              "or ru (Russian)"))
     p.add_argument("-h", "--help", action="help", help=T("показать эту справку", "show this help"))
 
     g = p.add_argument_group(T("Как искать", "Search options"))

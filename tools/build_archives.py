@@ -38,7 +38,7 @@ SEARCH_TIPS = f"""\
   "день рождения"    точная фраза (в кавычках)
   работ              найдёт «работа», «работы», «заработал»
 Большие и маленькие буквы не важны, «е» и «ё» — одна буква.
-Язык страницы переключается кнопками RU / EN справа вверху.
+Страница открывается на английском, русский — кнопка RU справа вверху.
 
 Всё работает только на вашем компьютере, переписка никуда не отправляется.
 Подробная инструкция и новые версии: {REPO_URL}"""
@@ -90,8 +90,8 @@ README_LINUX = f"""\
 {EXPORT_STEPS}
 
 ЗАПУСК
-  ./start-linux.sh            окно поиска в браузере
-  python3 tgsearch.py --help  поиск из командной строки
+  ./start-linux.sh                      окно поиска в браузере
+  python3 tgsearch.py --help --lang ru  поиск из командной строки
 
 {SEARCH_TIPS}
 """
@@ -110,7 +110,7 @@ HOW TO SEARCH
   "happy birthday"   the exact phrase (in quotes)
   work               also finds "worked" and "homework"
 Case doesn't matter.
-Switch the page language with the RU / EN buttons in the top right corner.
+The page opens in English; for Russian, click RU in the top right corner.
 
 Everything runs on your computer only; your chats are never sent anywhere.
 Full instructions and new versions: {REPO_URL}"""
@@ -162,8 +162,8 @@ Requires Python 3.8+ (usually already installed).
 {EXPORT_STEPS_EN}
 
 START
-  ./start-linux.sh                      search window in the browser
-  python3 tgsearch.py --help --lang en  command-line search
+  ./start-linux.sh            search window in the browser
+  python3 tgsearch.py --help  command-line search
 
 {SEARCH_TIPS_EN}
 """
@@ -186,22 +186,22 @@ def text(s: str, windows: bool = False) -> bytes:
 # (имя в архиве, содержимое, исполняемый ли файл)
 BUNDLES = {
     "windows": [
-        ("README_RU.txt", text(README_WINDOWS, windows=True), False),
         ("README_EN.txt", text(README_WINDOWS_EN, windows=True), False),
+        ("README_RU.txt", text(README_WINDOWS, windows=True), False),
         ("start-windows.bat", crlf(read("start-windows.bat")), False),
         ("tgsearch.py", read("tgsearch.py"), False),
         ("LICENSE.txt", crlf(read("LICENSE")), False),
     ],
     "macos": [
-        ("README_RU.txt", text(README_MACOS), False),
         ("README_EN.txt", text(README_MACOS_EN), False),
+        ("README_RU.txt", text(README_MACOS), False),
         ("start-macos.command", read("start-macos.command"), True),
         ("tgsearch.py", read("tgsearch.py"), True),
         ("LICENSE.txt", read("LICENSE"), False),
     ],
     "linux": [
-        ("README_RU.txt", text(README_LINUX), False),
         ("README_EN.txt", text(README_LINUX_EN), False),
+        ("README_RU.txt", text(README_LINUX), False),
         ("start-linux.sh", read("start-linux.sh"), True),
         ("tgsearch.py", read("tgsearch.py"), True),
         ("LICENSE.txt", read("LICENSE"), False),

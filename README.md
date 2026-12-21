@@ -6,7 +6,7 @@ Finds words in chats exported from Telegram Desktop ("Export chat history").
 It has a simple search window in your browser and a command-line mode.
 
 - Reads both export formats: **HTML** and **JSON**. Works with a single chat, a whole account, or several exports at once.
-- The interface is in **English and Russian**: switch with the RU / EN buttons on the search page.
+- The interface is in **English** (the default) **and Russian**: switch with the EN / RU buttons on the search page.
 - Runs on **macOS, Windows and Linux**. All it needs is Python 3.8+, with no extra libraries.
 - Everything happens **on your computer**; your chats are never sent anywhere. The search window is a page at `127.0.0.1`, reachable only from this computer.
 
@@ -51,8 +51,7 @@ You can add several exports, and the search covers all of them. Just don't keep 
 A console window opens (keep it open while you search) along with the search page in your browser.
 To stop, close the console window.
 
-Switch the page language with the **RU / EN** buttons in the top right corner; your choice is remembered.
-At first the language follows your system settings.
+The page opens in English. To switch to Russian, click **RU** in the top right corner; your choice is remembered.
 
 On the page you can match any of the words, search whole words only, filter by sender or date range,
 and show the messages around each match. The "open in chat" link takes you to that spot in the export itself (HTML format only).
@@ -77,20 +76,21 @@ Case doesn't matter. In Russian text, «е» and «ё» count as the same letter
 On Windows, type `py` instead of `python3`.
 
 ```bash
-python3 tgsearch.py holiday --lang en                        # find "holiday" (the export is found automatically)
-python3 tgsearch.py ChatExport_2026-11-28 holiday --lang en  # search a specific export
-python3 tgsearch.py holiday beach -a                         # any of the words
-python3 tgsearch.py cat -w                                   # whole word only, not "category"
-python3 tgsearch.py money -f Alice                           # only Alice's messages
-python3 tgsearch.py meeting -C 3                             # plus 3 messages before and after
+python3 tgsearch.py holiday                        # find "holiday" (the export is found automatically)
+python3 tgsearch.py ChatExport_2026-11-28 holiday  # search a specific export
+python3 tgsearch.py holiday beach -a               # any of the words
+python3 tgsearch.py cat -w                         # whole word only, not "category"
+python3 tgsearch.py money -f Alice                 # only Alice's messages
+python3 tgsearch.py meeting -C 3                   # plus 3 messages before and after
 python3 tgsearch.py holiday --since 2024-01-01 --until 2024-12-31
-python3 tgsearch.py holiday --count                          # stats: how many, from whom, by year
-python3 tgsearch.py holiday -s results.html                  # save the results (.html or .txt)
-python3 tgsearch.py                                          # question-and-answer mode, quit with q
+python3 tgsearch.py holiday --count                # stats: how many, from whom, by year
+python3 tgsearch.py holiday -s results.html        # save the results (.html or .txt)
+python3 tgsearch.py                                # question-and-answer mode, quit with q
+python3 tgsearch.py holiday --lang ru              # the same, with Russian messages
 ```
 
-The command line uses your system language. To always get English, add `--lang en`
-or set the environment variable `TGSEARCH_LANG=en`.
+The command line is in English by default. For Russian, add `--lang ru`
+or set the environment variable `TGSEARCH_LANG=ru`.
 
 | Option | What it does |
 |---|---|
@@ -109,9 +109,9 @@ or set the environment variable `TGSEARCH_LANG=en`.
 | `-s FILE`, `--save FILE` | save the results to `.txt` or `.html` (`.html` includes links to the original) |
 | `--gui` | open the search window in the browser |
 | `-p PATH`, `--path PATH` | the export path as a separate option |
-| `--lang en` / `--lang ru` | interface language (by default the system language) |
+| `--lang en` / `--lang ru` | interface language (English by default) |
 
-Full help: `python3 tgsearch.py --help --lang en`.
+Full help: `python3 tgsearch.py --help`.
 
 ### Where the program looks for an export
 

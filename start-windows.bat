@@ -15,15 +15,15 @@ if not errorlevel 1 (
 )
 
 echo.
-echo Не найден Python 3.
-echo Установите его с сайта https://www.python.org/downloads/
-echo и при установке отметьте галочку "Add python.exe to PATH".
-echo Потом запустите этот файл ещё раз.
-echo.
 echo Python 3 was not found.
 echo Install it from https://www.python.org/downloads/
 echo and tick "Add python.exe to PATH" during installation.
 echo Then run this file again.
+echo.
+echo Не найден Python 3.
+echo Установите его с сайта https://www.python.org/downloads/
+echo и при установке отметьте галочку "Add python.exe to PATH".
+echo Потом запустите этот файл ещё раз.
 echo.
 
 :end
