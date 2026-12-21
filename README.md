@@ -1,129 +1,131 @@
-# tgsearch — поиск по переписке Telegram
+# tgsearch — search your Telegram chats
 
-**Русский** · [English](README.en.md)
+**English** · [Русский](README.ru.md)
 
-Ищет слова в переписке, выгруженной из Telegram Desktop («Экспорт истории чата»).
-Есть простое окно поиска в браузере и режим для командной строки.
+Finds words in chats exported from Telegram Desktop ("Export chat history").
+It has a simple search window in your browser and a command-line mode.
 
-- Понимает оба формата выгрузки: **HTML** и **JSON**. Подходит и один чат, и весь аккаунт, и несколько выгрузок сразу.
-- Интерфейс на **русском и английском**: переключатель RU / EN на странице поиска.
-- Работает на **macOS, Windows и Linux**. Нужен только Python 3.8+, дополнительные библиотеки не нужны.
-- Всё происходит **на вашем компьютере**, переписка никуда не отправляется. Окно поиска — это страница по адресу `127.0.0.1`, она доступна только с этого компьютера.
+- Reads both export formats: **HTML** and **JSON**. Works with a single chat, a whole account, or several exports at once.
+- The interface is in **English and Russian**: switch with the RU / EN buttons on the search page.
+- Runs on **macOS, Windows and Linux**. All it needs is Python 3.8+, with no extra libraries.
+- Everything happens **on your computer**; your chats are never sent anywhere. The search window is a page at `127.0.0.1`, reachable only from this computer.
 
-## Скачать
+## Download
 
-| Система | Архив |
+| System | Archive |
 |---|---|
 | **Windows** | [⬇ tgsearch-windows.zip](https://github.com/semenchikd231453454324/tgsearch/releases/latest/download/tgsearch-windows.zip) |
 | **macOS** | [⬇ tgsearch-macos.zip](https://github.com/semenchikd231453454324/tgsearch/releases/latest/download/tgsearch-macos.zip) |
 | **Linux** | [⬇ tgsearch-linux.tar.gz](https://github.com/semenchikd231453454324/tgsearch/releases/latest/download/tgsearch-linux.tar.gz) |
 
-Распакуйте архив и откройте `README_RU.txt` внутри: там коротко написано, что делать дальше.
-Все версии лежат на странице [Releases](https://github.com/semenchikd231453454324/tgsearch/releases).
+Unpack the archive and open `README_EN.txt` inside: it briefly explains what to do next.
+All versions are on the [Releases](https://github.com/semenchikd231453454324/tgsearch/releases) page.
 
-## Установка
+## Setup
 
-1. Скачайте архив для своей системы (ссылки выше) и распакуйте его.
-   Или через git: `git clone https://github.com/semenchikd231453454324/tgsearch.git`
-2. Проверьте, что есть Python 3:
-   - **macOS** — обычно уже установлен. Если при первом запуске система предложит установить «инструменты разработчика», согласитесь.
-   - **Windows** — установите с [python.org/downloads](https://www.python.org/downloads/). При установке отметьте галочку **Add python.exe to PATH**.
-   - **Linux** — обычно уже установлен (`python3`).
+1. Download the archive for your system (links above) and unpack it.
+   Or use git: `git clone https://github.com/semenchikd231453454324/tgsearch.git`
+2. Make sure you have Python 3:
+   - **macOS**: usually already installed. If the first launch offers to install "command line developer tools", agree.
+   - **Windows**: install it from [python.org/downloads](https://www.python.org/downloads/). During installation tick **Add python.exe to PATH**.
+   - **Linux**: usually already installed (`python3`).
 
-## Как выгрузить переписку
+## How to export a chat
 
-1. Откройте **Telegram Desktop** и нужный чат.
-2. Нажмите **⋮** (три точки справа вверху) → **«Экспорт истории чата»**.
-3. Формат подойдёт любой: HTML или JSON («машиночитаемый»). Фото и видео для поиска по тексту не нужны.
-4. Положите получившуюся папку `ChatExport_…` рядом с `tgsearch.py`. Тогда программа найдёт её сама.
+1. Open **Telegram Desktop** and the chat you need.
+2. Click **⋮** (three dots, top right) → **"Export chat history"**.
+3. Either format works: HTML or JSON ("machine-readable"). Photos and videos aren't needed for text search.
+4. Put the resulting `ChatExport_…` folder next to `tgsearch.py`. The program will find it on its own.
 
-Выгрузок можно положить несколько, поиск пойдёт по всем сразу. Только не держите две копии одного и того же чата, иначе каждое сообщение найдётся дважды.
+You can add several exports, and the search covers all of them. Just don't keep two copies of the same chat, or every message will be found twice.
 
-## Окно поиска
+## Search window
 
-| Система | Как открыть |
+| System | How to open |
 |---|---|
-| macOS | двойной щелчок по `start-macos.command` |
-| Windows | двойной щелчок по `start-windows.bat` |
+| macOS | double-click `start-macos.command` |
+| Windows | double-click `start-windows.bat` |
 | Linux | `./start-linux.sh` |
-| любая система | `python3 tgsearch.py --gui` |
+| any system | `python3 tgsearch.py --gui` |
 
-Откроется окно консоли (не закрывайте его, пока ищете) и страница поиска в браузере.
-Чтобы выключить поиск, закройте окно консоли.
+A console window opens (keep it open while you search) along with the search page in your browser.
+To stop, close the console window.
 
-Язык страницы переключается кнопками **RU / EN** справа вверху, выбор запоминается.
-Сначала язык берётся из настроек системы.
+Switch the page language with the **RU / EN** buttons in the top right corner; your choice is remembered.
+At first the language follows your system settings.
 
-На странице можно искать сразу по любому из слов, только по целым словам, по сообщениям одного человека, за период,
-и показывать соседние сообщения. Ссылка «открыть в переписке» ведёт к этому месту в самой выгрузке (только для формата HTML).
+On the page you can match any of the words, search whole words only, filter by sender or date range,
+and show the messages around each match. The "open in chat" link takes you to that spot in the export itself (HTML format only).
 
-**Если система не даёт запустить файл:**
+**If your system won't let the file run:**
 
-- **macOS**, «не удаётся проверить разработчика»: откройте *Системные настройки → Конфиденциальность и безопасность*, внизу нажмите **«Всё равно открыть»**. Если пишет «нет прав доступа», выполните в Терминале `chmod +x start-macos.command` в папке программы. Можно и без этого файла: откройте Терминал в папке программы и выполните `python3 tgsearch.py --gui`.
-- **Windows**, «Система Windows защитила ваш компьютер»: нажмите **«Подробнее» → «Выполнить в любом случае»**.
+- **macOS**, "cannot verify the developer": open *System Settings → Privacy & Security* and click **"Open Anyway"** at the bottom. If it says you don't have permission, run `chmod +x start-macos.command` in Terminal in the program's folder. You can also skip that file: open Terminal in the program's folder and run `python3 tgsearch.py --gui`.
+- **Windows**, "Windows protected your PC": click **"More info" → "Run anyway"**.
 
-## Как искать
+## How to search
 
-| Что написать | Что найдётся |
+| What to type | What it finds |
 |---|---|
-| `отпуск море` | сообщения, где есть **оба** слова |
-| `"день рождения"` | точная фраза (в кавычках) |
-| `работ` | «работа», «работы», «заработал»: слово ищется и внутри других, это удобно для разных окончаний |
+| `holiday beach` | messages that contain **both** words |
+| `"happy birthday"` | the exact phrase (in quotes) |
+| `work` | also "worked" and "homework": words are found inside longer words, which helps with different word endings |
 
-Большие и маленькие буквы не различаются, «е» и «ё» считаются одной буквой.
+Case doesn't matter. In Russian text, «е» and «ё» count as the same letter.
 
-## Командная строка
+## Command line
 
-На Windows пишите `py` вместо `python3`.
+On Windows, type `py` instead of `python3`.
 
 ```bash
-python3 tgsearch.py отпуск                        # найти «отпуск» (выгрузка найдётся сама)
-python3 tgsearch.py ChatExport_2026-11-28 отпуск  # искать в конкретной выгрузке
-python3 tgsearch.py отпуск море -a                # любое из слов
-python3 tgsearch.py кот -w                        # только целое слово, без «котлеты»
-python3 tgsearch.py деньги -f Маша                # только сообщения Маши
-python3 tgsearch.py встреча -C 3                  # и по 3 сообщения до и после
-python3 tgsearch.py отпуск --since 2024-01-01 --until 2024-12-31
-python3 tgsearch.py отпуск --count                # статистика: сколько, от кого, по годам
-python3 tgsearch.py отпуск -s итоги.html          # сохранить результаты (.html или .txt)
-python3 tgsearch.py                               # режим «вопрос — ответ», выход: q
-python3 tgsearch.py отпуск --lang en              # то же, но интерфейс на английском
+python3 tgsearch.py holiday --lang en                        # find "holiday" (the export is found automatically)
+python3 tgsearch.py ChatExport_2026-11-28 holiday --lang en  # search a specific export
+python3 tgsearch.py holiday beach -a                         # any of the words
+python3 tgsearch.py cat -w                                   # whole word only, not "category"
+python3 tgsearch.py money -f Alice                           # only Alice's messages
+python3 tgsearch.py meeting -C 3                             # plus 3 messages before and after
+python3 tgsearch.py holiday --since 2024-01-01 --until 2024-12-31
+python3 tgsearch.py holiday --count                          # stats: how many, from whom, by year
+python3 tgsearch.py holiday -s results.html                  # save the results (.html or .txt)
+python3 tgsearch.py                                          # question-and-answer mode, quit with q
 ```
 
-| Параметр | Что делает |
+The command line uses your system language. To always get English, add `--lang en`
+or set the environment variable `TGSEARCH_LANG=en`.
+
+| Option | What it does |
 |---|---|
-| `-a`, `--any` | достаточно любого из слов (обычно нужны все) |
-| `-w`, `--word` | только целые слова |
-| `-x СЛОВО`, `--not СЛОВО` | исключить сообщения с этим словом |
-| `--case` | учитывать большие и маленькие буквы |
-| `-r`, `--regex` | запрос — регулярное выражение |
-| `-f ИМЯ`, `--from ИМЯ` | только сообщения этого человека (хватит части имени) |
-| `--chat НАЗВАНИЕ` | только в этом чате (для полной выгрузки аккаунта) |
-| `--since ДАТА`, `--until ДАТА` | период: `2024-01-31` или `31.01.2024` |
-| `-C N`, `--context N` | показать N сообщений до и после найденного |
-| `-l N`, `--limit N` | показать не больше N результатов |
-| `--new` | сначала новые |
-| `--count` | только статистика |
-| `-s ФАЙЛ`, `--save ФАЙЛ` | сохранить результаты в `.txt` или `.html` (в `.html` — со ссылками на оригинал) |
-| `--gui` | открыть окно поиска в браузере |
-| `-p ПУТЬ`, `--path ПУТЬ` | путь к выгрузке отдельным параметром |
-| `--lang ru` / `--lang en` | язык интерфейса (обычно как в системе) |
+| `-a`, `--any` | any of the words is enough (by default all are required) |
+| `-w`, `--word` | whole words only |
+| `-x WORD`, `--not WORD` | skip messages containing this word |
+| `--case` | case-sensitive search |
+| `-r`, `--regex` | the query is a regular expression |
+| `-f NAME`, `--from NAME` | only messages from this person (part of the name is enough) |
+| `--chat CHAT` | only in this chat (for a full account export) |
+| `--since DATE`, `--until DATE` | date range: `2024-01-31` or `31.01.2024` |
+| `-C N`, `--context N` | show N messages before and after each match |
+| `-l N`, `--limit N` | show at most N results |
+| `--new` | newest first |
+| `--count` | statistics only |
+| `-s FILE`, `--save FILE` | save the results to `.txt` or `.html` (`.html` includes links to the original) |
+| `--gui` | open the search window in the browser |
+| `-p PATH`, `--path PATH` | the export path as a separate option |
+| `--lang en` / `--lang ru` | interface language (by default the system language) |
 
-Полная справка: `python3 tgsearch.py --help`.
+Full help: `python3 tgsearch.py --help --lang en`.
 
-### Где программа ищет выгрузку
+### Where the program looks for an export
 
-1. Путь, если вы его указали: папка выгрузки, `result.json` или `messages.html`.
-2. Все выгрузки в папке рядом с `tgsearch.py`.
-3. Самая свежая папка `ChatExport_…` / `DataExport_…` в «Загрузках» (`Downloads/Telegram Desktop`).
+1. The path, if you gave one: an export folder, `result.json` or `messages.html`.
+2. All exports in the folder next to `tgsearch.py`.
+3. The newest `ChatExport_…` / `DataExport_…` folder in `Downloads/Telegram Desktop`.
 
-## Как собрать архивы для релиза
+## Building the release archives
 
 ```bash
 python3 tools/build_archives.py
-gh release create vX.Y dist/* --title "tgsearch X.Y" --notes "что нового"
+gh release create vX.Y dist/* --title "tgsearch X.Y" --notes "what's new"
 ```
 
-## Лицензия
+## License
 
 [MIT](LICENSE)
